@@ -1,0 +1,100 @@
+name: Android Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      android_dir:
+        description: Relative directory containing gradlew (e.g. . or android)
+        required: false
+        default: '.'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-release:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_DIR: ${{ github.event.inputs.android_dir || '.' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate Gradle wrapper
+        id: locate
+        run: |
+          if [ -f "$ANDROID_DIR/gradlew" ]; then
+            echo "workdir=$ANDROID_DIR" >> "$GITHUB_OUTPUT"
+          elif [ -f "android/gradlew" ]; then
+            echo "workdir=android" >> "$GITHUB_OUTPUT"
+          else
+            echo "No gradlew found. Add your native Android Gradle project before running Android Release." >&2
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Grant Gradle wrapper execute permission
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: chmod +x ./gradlew
+
+      - name: Run Android unit tests and lint
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: ./gradlew testDebugUnitTest lint
+
+      - name: Decode release keystore (if configured)
+        id: keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release-keystore.jks
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build Release APK
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        env:
+          KEYSTORE_FILE: release-keystore.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew assembleRelease
+
+      - name: Collect APK and generate SHA-256 checksum
+        id: package
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "Release APK not found under app/build/outputs/apk/release" >&2
+            exit 1
+          fi
+          mkdir -p release-artifacts
+          cp "$APK_PATH" "release-artifacts/$(basename "$APK_PATH")"
+          (cd release-artifacts && sha256sum *.apk > SHA256SUMS.txt)
+          echo "apk_dir=${{ steps.locate.outputs.workdir }}/release-artifacts" >> "$GITHUB_OUTPUT"
+
+      - name: Remove temporary keystore
+        if: always() && steps.keystore.outputs.signed == 'true'
+        working-directory: ${{ steps.locate.outputs.workdir }}
+        run: rm -f release-keystore.jks
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: voltguard-android-release
+          path: ${{ steps.package.outputs.apk_dir }}/*
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.package.outputs.apk_dir }}/*
+          generate_release_notes: true

@@ -1,0 +1,6 @@
+{
+  "name": "VoltGuard — Battery Care Assistant",
+  "description": "Lightweight, event-driven battery-care assistant and charging session monitor with configurable charge limits, thermal warnings, local history, and Xiaomi HyperOS/MIUI reliability guidance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
